@@ -607,6 +607,7 @@ if [[ $choice != 1 ]]; then
 fi
 # Не устанавливаем iptables-persistent и не меняем UFW.
 packages=(); command -v ipset >/dev/null || packages+=(ipset); command -v iptables >/dev/null && command -v ip6tables >/dev/null || packages+=(iptables); command -v fail2ban-client >/dev/null && command -v fail2ban-regex >/dev/null || packages+=(fail2ban)
+dpkg-query -W -f='${Status}' python3-systemd 2>/dev/null | grep -qx 'install ok installed' || packages+=(python3-systemd)
 if ((${#packages[@]})); then info 'Установка недостающих пакетов...'; run_with_progress 'Обновление индексов APT' apt-get update -qq && DEBIAN_FRONTEND=noninteractive run_with_progress 'Установка зависимостей' apt-get install -y -- "${packages[@]}" || die 'Ошибка APT.'; fi
 for p in ipset iptables ip6tables iptables-restore ip6tables-restore iptables-save ip6tables-save fail2ban-client fail2ban-regex systemd-analyze; do command -v "$p" >/dev/null || die "Нет $p"; done
 v=$(fail2ban-client -V 2>&1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1); [[ -n $v ]] && dpkg --compare-versions "$v" ge 0.11.1 || die 'Нужен Fail2Ban >= 0.11.1.'
@@ -899,6 +900,29 @@ atomic "$T/config" "$D/config" 0600; atomic "$T/ctl" "$H" 0755
 flock -u 7
 atomic "$T/jail" "$J" 0644; atomic "$T/action" "$A" 0644; atomic "$T/nginx" "$N" 0644; atomic "$T/caddy" "$C" 0644; atomic "$T/nginx-exploit" "$NS" 0644; atomic "$T/caddy-exploit" "$CS" 0644
 atomic "$T/$SETUNIT" "$U/$SETUNIT" 0644; atomic "$T/$RULEUNIT" "$U/$RULEUNIT" 0644; atomic "$T/$TIMER" "$U/$TIMER" 0644; atomic "$T/dropin" "$DROPIN" 0644
+ensure_sshd_jail(){
+    local file="$F/jail.local" mode=0644 i
+    safe_file "$file" || die "Небезопасный файл: $file"
+    if [[ -f $file ]]; then
+        if grep -Eq '^[[:space:]]*\[sshd\][[:space:]]*([#;].*)?$' "$file"; then
+            return 0
+        elif [[ $? != 1 ]]; then
+            die "Не удалось прочитать $file"
+        fi
+        mode=$(stat -c %a "$file")
+        cp -- "$file" "$T/jail.local"
+    else
+        : > "$T/jail.local"
+    fi
+    if [[ -s $T/jail.local ]]; then printf '\n\n' >> "$T/jail.local"; fi
+    printf '[sshd]\nenabled = true\nbackend = systemd\n' >> "$T/jail.local"
+    i=${#paths[@]}
+    if [[ -f $file ]]; then cp -a -- "$file" "$B/file.$i"; fi
+    printf '%s\t%s\n' "$i" "$file" >> "$B/manifest"
+    paths+=("$file")
+    atomic "$T/jail.local" "$file" "$mode" || die "Не удалось обновить $file"
+}
+ensure_sshd_jail
 run_with_progress 'Проверка Fail2Ban' fail2ban-client -t || die 'Конфигурация Fail2Ban не прошла проверку.'
 fail2ban-client -d > "$T/f2b.dump" || die 'Не удалось прочитать итоговую конфигурацию.'
 # Проверяем только собственный jail и action; глобальные исключения Fail2Ban не изменяем.
